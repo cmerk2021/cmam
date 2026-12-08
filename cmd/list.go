@@ -190,7 +190,7 @@ func newInfoCmd(a *app) *cobra.Command {
 					"repo":        m.Repo,
 					"installed":   isInstalled,
 				}
-				if m.Hooks.Any() {
+				if m.Any() {
 					out["hooks"] = m.Hooks
 				}
 				if latestErr == nil {
@@ -224,10 +224,10 @@ func newInfoCmd(a *app) *cobra.Command {
 			} else {
 				b.WriteString(ui.StyleSubtle.Render("status  ") + "not installed")
 			}
-			if m.Hooks.Any() {
+			if m.Any() {
 				b.WriteString("\n\n" + ui.StyleSubtle.Render("hooks (run with your user privileges; skip with --no-hooks)"))
 				for _, ev := range hooks.All {
-					if c := m.Hooks.Command(ev); c != "" {
+					if c := m.Command(ev); c != "" {
 						b.WriteString("\n  " + ui.StyleSubtle.Render(fmt.Sprintf("%-14s", ev)) + c)
 					}
 				}
