@@ -81,6 +81,39 @@ repo = "cmerk2021/wgo"
 
 A GitHub Action validates it and regenerates `index.json`. That's it.
 
+### Lifecycle hooks
+
+A manifest may declare shell commands that cmam runs around each action —
+handy for things a plain binary install can't do, such as writing a
+`.desktop` entry for a GUI app:
+
+```toml
+post_install   = "mkdir -p ~/.local/share/applications && printf '[Desktop Entry]\\nType=Application\\nName=Foo\\nExec=%s\\n' \"$CMAM_BIN_PATH\" > ~/.local/share/applications/foo.desktop"
+post_uninstall = "rm -f ~/.local/share/applications/foo.desktop"
+```
+
+Keys: `pre_install`, `post_install`, `pre_update`, `post_update`,
+`pre_uninstall`, `post_uninstall` — each a single command line run with
+`sh -c` (use `\n` escapes for several lines), working directory `$HOME`, 5
+minute timeout, no stdin.
+
+- **When**: installing an app that isn't installed runs the `*_install`
+  hooks; moving an installed app to a different version (`update`, or
+  `install app@ver`) runs the `*_update` hooks; `uninstall` runs the
+  `*_uninstall` hooks. Pre hooks run after download + verification, right
+  before the binary is swapped in.
+- **Failure**: a failing `pre_*` hook aborts the action with nothing changed;
+  a failing `post_*` hook prints a warning (the action already happened).
+- **Uninstall hooks** are the ones recorded at install/update time, so they
+  work offline and match what was installed.
+- **Environment**: `CMAM_ACTION` (`install|update|uninstall`), `CMAM_HOOK`,
+  `CMAM_APP`, `CMAM_VERSION` (target version; the installed one on
+  uninstall), `CMAM_PREVIOUS_VERSION` (update only), `CMAM_BIN_DIR`,
+  `CMAM_BIN_PATH`.
+- **Trust**: hooks run with your privileges, same as the binaries the
+  registry points to. `cmam info <app>` lists an app's hooks; pass
+  `--no-hooks` to `install`, `update`, or `uninstall` to skip them.
+
 ## Setting up releases for a new app
 
 Copy the two files from [`templates/app-release/`](templates/app-release/)

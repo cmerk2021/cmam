@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cmerk2021/cmam/internal/github"
+	"github.com/cmerk2021/cmam/internal/hooks"
 	"github.com/cmerk2021/cmam/internal/state"
 	"github.com/cmerk2021/cmam/internal/ui"
 )
@@ -189,6 +190,9 @@ func newInfoCmd(a *app) *cobra.Command {
 					"repo":        m.Repo,
 					"installed":   isInstalled,
 				}
+				if m.Hooks.Any() {
+					out["hooks"] = m.Hooks
+				}
 				if latestErr == nil {
 					out["latest"] = latest
 				}
@@ -219,6 +223,14 @@ func newInfoCmd(a *app) *cobra.Command {
 				b.WriteString(ui.StyleSubtle.Render("path    ") + rec.BinaryPath)
 			} else {
 				b.WriteString(ui.StyleSubtle.Render("status  ") + "not installed")
+			}
+			if m.Hooks.Any() {
+				b.WriteString("\n\n" + ui.StyleSubtle.Render("hooks (run with your user privileges; skip with --no-hooks)"))
+				for _, ev := range hooks.All {
+					if c := m.Hooks.Command(ev); c != "" {
+						b.WriteString("\n  " + ui.StyleSubtle.Render(fmt.Sprintf("%-14s", ev)) + c)
+					}
+				}
 			}
 			fmt.Println(ui.StyleCard.Render(b.String()))
 			return nil

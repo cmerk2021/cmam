@@ -7,6 +7,8 @@ import (
 	"regexp"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/cmerk2021/cmam/internal/hooks"
 )
 
 // Manifest describes one app in the registry. Unknown TOML fields are
@@ -15,6 +17,10 @@ type Manifest struct {
 	Name        string `toml:"name" json:"name"`
 	Description string `toml:"description" json:"description"`
 	Repo        string `toml:"repo" json:"repo"`
+
+	// Hooks are optional shell commands run around install/update/uninstall.
+	// The keys (pre_install, post_install, ...) live at the manifest top level.
+	hooks.Hooks
 }
 
 var (
@@ -49,6 +55,9 @@ func (m Manifest) Validate() error {
 	}
 	if !repoRe.MatchString(m.Repo) {
 		return fmt.Errorf("manifest %q: repo must be in owner/name form, got %q", m.Name, m.Repo)
+	}
+	if err := m.Hooks.Validate(); err != nil {
+		return fmt.Errorf("manifest %q: %w", m.Name, err)
 	}
 	return nil
 }

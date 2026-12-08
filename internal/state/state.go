@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cmerk2021/cmam/internal/hooks"
 )
 
 // Record describes one installed app.
@@ -23,6 +25,9 @@ type Record struct {
 	InstalledAt   time.Time `json:"installed_at"`
 	BinaryPath    string    `json:"binary_path"`
 	ArchiveSHA256 string    `json:"archive_sha256"`
+	// Hooks is the hook set from the manifest at install time; uninstall
+	// runs these so it works offline and matches what was installed.
+	Hooks hooks.Hooks `json:"hooks,omitempty"`
 }
 
 // Store reads and writes installed.json atomically.

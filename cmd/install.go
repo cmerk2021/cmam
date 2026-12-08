@@ -13,7 +13,7 @@ import (
 )
 
 func newInstallCmd(a *app) *cobra.Command {
-	var refresh, force bool
+	var refresh, force, noHooks bool
 	cmd := &cobra.Command{
 		Use:               "install <app>[@version] [app...]",
 		Short:             "Install the latest or a specific version of one or more apps",
@@ -32,7 +32,7 @@ func newInstallCmd(a *app) *cobra.Command {
 
 			ins := &installer.Installer{
 				Paths: a.paths, GH: a.gh, Registry: a.registry,
-				State: a.state, Reporter: rep, Force: force,
+				State: a.state, Reporter: rep, Force: force, NoHooks: noHooks,
 			}
 
 			var results []installer.Result
@@ -56,6 +56,7 @@ func newInstallCmd(a *app) *cobra.Command {
 					}
 					continue
 				}
+				warnHooks(res.HookWarnings)
 				results = append(results, res)
 			}
 			rep.Close()
@@ -69,6 +70,7 @@ func newInstallCmd(a *app) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "force a registry refetch")
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite binaries not installed by cmam")
+	cmd.Flags().BoolVar(&noHooks, "no-hooks", false, "skip registry-defined pre/post install and update hooks")
 	return cmd
 }
 

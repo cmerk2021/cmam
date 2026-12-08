@@ -39,6 +39,17 @@ func TestParseManifest(t *testing.T) {
 	}
 }
 
+func TestParseManifestHooks(t *testing.T) {
+	src := "name = \"gui\"\ndescription = \"d\"\nrepo = \"a/b\"\npost_install = \"echo hi\"\npre_uninstall = \"echo bye\"\n"
+	m, err := ParseManifest([]byte(src), "gui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.PostInstall != "echo hi" || m.PreUninstall != "echo bye" || m.PreInstall != "" {
+		t.Fatalf("hooks wrong: %+v", m.Hooks)
+	}
+}
+
 const indexJSON = `[{"name":"wgo","description":"Watch files","repo":"cmerk2021/wgo"}]`
 
 func newTestClient(t *testing.T, srv *httptest.Server) *Client {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/cmerk2021/cmam/internal/config"
 	"github.com/cmerk2021/cmam/internal/github"
+	"github.com/cmerk2021/cmam/internal/hooks"
 	"github.com/cmerk2021/cmam/internal/registry"
 	"github.com/cmerk2021/cmam/internal/state"
 	"github.com/cmerk2021/cmam/internal/ui"
@@ -25,6 +26,10 @@ type Installer struct {
 	Reporter ui.Reporter
 	// Force allows overwriting binaries CMAM did not install.
 	Force bool
+	// NoHooks skips all registry-defined lifecycle hooks.
+	NoHooks bool
+	// HookTimeout overrides hooks.DefaultTimeout when non-zero.
+	HookTimeout time.Duration
 }
 
 // Result summarizes a completed (or skipped) install.
@@ -38,6 +43,33 @@ type Result struct {
 	Switched bool
 	// Previous is the previously installed version, if any.
 	Previous string
+	// HookWarnings lists post-hook failures; the action itself succeeded.
+	HookWarnings []string
+}
+
+// runHook runs one hook as its own reporter step. It is a no-op when hooks
+// are disabled or the command is empty. extra is appended to the standard
+// CMAM_* environment.
+func (ins *Installer) runHook(ctx context.Context, app string, ev hooks.Event, h hooks.Hooks, env []string) error {
+	cmdline := h.Command(ev)
+	if cmdline == "" || ins.NoHooks {
+		return nil
+	}
+	step := ev.Label()
+	ins.Reporter.StepStart(app, step)
+	start := time.Now()
+	env = append(env, "CMAM_HOOK="+string(ev), "CMAM_APP="+app,
+		"CMAM_BIN_DIR="+ins.Paths.BinDir, "CMAM_BIN_PATH="+filepath.Join(ins.Paths.BinDir, app))
+	out, err := hooks.Run(ctx, cmdline, env, ins.HookTimeout)
+	if err != nil {
+		ins.Reporter.StepFail(app, step, err)
+		return err
+	}
+	ins.Reporter.StepDone(app, step, time.Since(start))
+	if out != "" {
+		ins.Reporter.Info(out)
+	}
+	return nil
 }
 
 // Install installs the named app at the given normalized version (empty for
@@ -150,6 +182,19 @@ func (ins *Installer) Install(ctx context.Context, name, wantVersion string, ref
 	defer os.Remove(extracted)
 	ins.Reporter.StepDone(name, step, time.Since(start))
 
+	// Pre-hook: runs only once everything is verified and the binary is
+	// about to be swapped in, so a failure here changes nothing.
+	preEv, postEv, action := hooks.PreInstall, hooks.PostInstall, "install"
+	hookEnv := []string{"CMAM_VERSION=" + version}
+	if wasInstalled && prev.Version != version {
+		preEv, postEv, action = hooks.PreUpdate, hooks.PostUpdate, "update"
+		hookEnv = append(hookEnv, "CMAM_PREVIOUS_VERSION="+prev.Version)
+	}
+	hookEnv = append(hookEnv, "CMAM_ACTION="+action)
+	if err := ins.runHook(ctx, name, preEv, manifest.Hooks, hookEnv); err != nil {
+		return Result{}, fmt.Errorf("%s aborted by %s: %w", action, preEv, err)
+	}
+
 	// Step 5: atomically install.
 	step = "Install"
 	ins.Reporter.StepStart(name, step)
@@ -175,6 +220,7 @@ func (ins *Installer) Install(ctx context.Context, name, wantVersion string, ref
 		InstalledAt:   time.Now().UTC(),
 		BinaryPath:    destPath,
 		ArchiveSHA256: sha,
+		Hooks:         manifest.Hooks,
 	}
 	if err := ins.State.Set(rec); err != nil {
 		ins.Reporter.StepFail(name, step, err)
@@ -187,24 +233,39 @@ func (ins *Installer) Install(ctx context.Context, name, wantVersion string, ref
 		res.Switched = prev.Version != version
 		res.Previous = prev.Version
 	}
+	// Post-hook: the app is installed and recorded, so a failure is only a
+	// warning (the hook's own failure step has already been reported).
+	if err := ins.runHook(ctx, name, postEv, manifest.Hooks, hookEnv); err != nil {
+		res.HookWarnings = append(res.HookWarnings, fmt.Sprintf("%s failed: %v", postEv, err))
+	}
 	return res, nil
 }
 
-// Uninstall removes the app's binary and state record.
-func (ins *Installer) Uninstall(name string) (state.Record, error) {
+// Uninstall runs the recorded pre_uninstall hook, removes the app's binary
+// and state record, then runs post_uninstall. A failing pre hook aborts
+// before anything is removed; a failing post hook is returned as a warning
+// in the second return value.
+func (ins *Installer) Uninstall(ctx context.Context, name string) (rec state.Record, hookWarnings []string, err error) {
 	installed, err := ins.State.Load()
 	if err != nil {
-		return state.Record{}, err
+		return state.Record{}, nil, err
 	}
 	rec, ok := installed[name]
 	if !ok {
-		return state.Record{}, fmt.Errorf("%s is not installed", name)
+		return state.Record{}, nil, fmt.Errorf("%s is not installed", name)
+	}
+	env := []string{"CMAM_ACTION=uninstall", "CMAM_VERSION=" + rec.Version}
+	if err := ins.runHook(ctx, name, hooks.PreUninstall, rec.Hooks, env); err != nil {
+		return rec, nil, fmt.Errorf("uninstall aborted by pre_uninstall: %w", err)
 	}
 	if err := RemoveBinary(rec.BinaryPath); err != nil {
-		return rec, fmt.Errorf("removing %s: %w", rec.BinaryPath, err)
+		return rec, nil, fmt.Errorf("removing %s: %w", rec.BinaryPath, err)
 	}
 	if err := ins.State.Remove(name); err != nil {
-		return rec, err
+		return rec, nil, err
 	}
-	return rec, nil
+	if err := ins.runHook(ctx, name, hooks.PostUninstall, rec.Hooks, env); err != nil {
+		hookWarnings = append(hookWarnings, fmt.Sprintf("post_uninstall failed: %v", err))
+	}
+	return rec, hookWarnings, nil
 }

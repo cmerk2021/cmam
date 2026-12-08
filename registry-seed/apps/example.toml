@@ -3,3 +3,10 @@
 name = "example"
 description = "Example manifest showing the registry format"
 repo = "cmerk2021/example"
+
+# Optional lifecycle hooks: one shell command line each, run with `sh -c`.
+# pre_install, post_install, pre_update, post_update, pre_uninstall,
+# post_uninstall. Env: CMAM_ACTION, CMAM_HOOK, CMAM_APP, CMAM_VERSION,
+# CMAM_PREVIOUS_VERSION (update only), CMAM_BIN_DIR, CMAM_BIN_PATH.
+# post_install   = "echo installed $CMAM_APP $CMAM_VERSION"
+# post_uninstall = "echo removed $CMAM_APP"

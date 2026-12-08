@@ -122,7 +122,7 @@ func TestInstallEndToEnd(t *testing.T) {
 	}
 
 	// Uninstall removes binary and record.
-	if _, err := ins.Uninstall("wgo"); err != nil {
+	if _, _, err := ins.Uninstall(context.Background(), "wgo"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(paths.BinDir, "wgo")); !os.IsNotExist(err) {
@@ -189,4 +189,89 @@ func (t rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.base.RoundTrip(clone)
 	}
 	return t.base.RoundTrip(req)
+}
+
+// TestHooksLifecycle runs install/update/uninstall against hooks that append
+// to a log file, checking order, env vars and failure semantics.
+func TestHooksLifecycle(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv(config.EnvHome, root)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureDirs()
+	logf := filepath.Join(root, "hooks.log")
+
+	arc1, sums1, asset1 := buildFakeRelease(t, "wgo", "1.0.0")
+	arc2, sums2, asset2 := buildFakeRelease(t, "wgo", "2.0.0")
+	const latest = "1.0.0"
+	hookCmd := func(ev string) string {
+		return fmt.Sprintf(`echo "%s $CMAM_ACTION $CMAM_VERSION prev=$CMAM_PREVIOUS_VERSION" >> %s`, ev, logf)
+	}
+	index := fmt.Sprintf(`[{"name":"wgo","description":"d","repo":"cmerk2021/wgo",
+	  "pre_install":%q,"post_install":%q,"pre_update":%q,"post_update":%q,
+	  "pre_uninstall":%q,"post_uninstall":%q}]`,
+		hookCmd("pre_install"), hookCmd("post_install"), hookCmd("pre_update"),
+		"exit 7", hookCmd("pre_uninstall"), hookCmd("post_uninstall"))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/index.json", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, index) })
+	mux.HandleFunc("/cmerk2021/wgo/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://github.com/cmerk2021/wgo/releases/tag/v"+latest)
+		w.WriteHeader(http.StatusFound)
+	})
+	for _, rel := range []struct {
+		v, asset, sums string
+		arc            []byte
+	}{{"1.0.0", asset1, sums1, arc1}, {"2.0.0", asset2, sums2, arc2}} {
+		rel := rel
+		base := "/cmerk2021/wgo/releases/download/v" + rel.v + "/"
+		mux.HandleFunc(base+rel.asset, func(w http.ResponseWriter, r *http.Request) { w.Write(rel.arc) })
+		mux.HandleFunc(base+"checksums.txt", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, rel.sums) })
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	reg := registry.NewClient(srv.URL+"/index.json", srv.URL+"/contents", func(n string) string { return srv.URL + "/apps/" + n + ".toml" }, paths.RegistryCacheDir)
+	reg.HTTP = srv.Client()
+	ins := &Installer{
+		Paths: paths, Registry: reg, State: &state.Store{Path: paths.StateFile()},
+		GH:       &github.Client{BaseURL: srv.URL, APIBaseURL: srv.URL, HTTP: rewriteClient(srv)},
+		Reporter: ui.NewPlainReporter(&strings.Builder{}),
+	}
+	ctx := context.Background()
+	readLog := func() string { b, _ := os.ReadFile(logf); return string(b) }
+
+	if _, err := ins.Install(ctx, "wgo", "1.0.0", false); err != nil {
+		t.Fatal(err)
+	}
+	// Update: post_update fails, but the update still succeeds with a warning.
+	res, err := ins.Install(ctx, "wgo", "2.0.0", false)
+	if err != nil || len(res.HookWarnings) != 1 {
+		t.Fatalf("update: res=%+v err=%v", res, err)
+	}
+	// Uninstall uses the hooks recorded in state.
+	if _, warns, err := ins.Uninstall(ctx, "wgo"); err != nil || len(warns) != 0 {
+		t.Fatalf("uninstall: %v %v", warns, err)
+	}
+	want := "pre_install install 1.0.0 prev=\n" +
+		"post_install install 1.0.0 prev=\n" +
+		"pre_update update 2.0.0 prev=1.0.0\n" +
+		"pre_uninstall uninstall 2.0.0 prev=\n" +
+		"post_uninstall uninstall 2.0.0 prev=\n"
+	if got := readLog(); got != want {
+		t.Fatalf("hook log:\n%s\nwant:\n%s", got, want)
+	}
+
+	// A failing pre hook aborts the install and leaves nothing behind.
+	index = strings.Replace(index, fmt.Sprintf("%q", hookCmd("pre_install")), `"exit 1"`, 1)
+	if _, err := ins.Install(ctx, "wgo", "1.0.0", true); err == nil || !strings.Contains(err.Error(), "pre_install") {
+		t.Fatalf("expected pre_install abort, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.BinDir, "wgo")); !os.IsNotExist(err) {
+		t.Error("binary installed despite failing pre hook")
+	}
+	// --no-hooks bypasses it.
+	ins.NoHooks = true
+	if _, err := ins.Install(ctx, "wgo", "1.0.0", false); err != nil {
+		t.Fatalf("NoHooks install: %v", err)
+	}
 }

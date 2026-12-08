@@ -14,7 +14,7 @@ import (
 )
 
 func newUpdateCmd(a *app) *cobra.Command {
-	var refresh bool
+	var refresh, noHooks bool
 	cmd := &cobra.Command{
 		Use:               "update [app]",
 		Short:             "Update one app, or every installed app when none is given",
@@ -88,13 +88,17 @@ func newUpdateCmd(a *app) *cobra.Command {
 			rep := a.reporter(cancel)
 			ins := &installer.Installer{
 				Paths: a.paths, GH: a.gh, Registry: a.registry,
-				State: a.state, Reporter: rep,
+				State: a.state, Reporter: rep, NoHooks: noHooks,
 			}
 
 			updated, failed := 0, 0
 			var firstErr error
 			for _, p := range plans {
-				if _, err := ins.Install(cctx, p.name, p.to, refresh); err != nil {
+				res, err := ins.Install(cctx, p.name, p.to, refresh)
+				if err == nil {
+					warnHooks(res.HookWarnings)
+				}
+				if err != nil {
 					failed++
 					if firstErr == nil {
 						firstErr = err
@@ -118,10 +122,12 @@ func newUpdateCmd(a *app) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "force a registry refetch")
+	cmd.Flags().BoolVar(&noHooks, "no-hooks", false, "skip registry-defined pre/post update hooks")
 	return cmd
 }
 
 func newUninstallCmd(a *app) *cobra.Command {
+	var noHooks bool
 	cmd := &cobra.Command{
 		Use:               "uninstall <app>",
 		Short:             "Remove an installed app",
@@ -137,20 +143,31 @@ func newUninstallCmd(a *app) *cobra.Command {
 
 			ins := &installer.Installer{
 				Paths: a.paths, GH: a.gh, Registry: a.registry,
-				State: a.state, Reporter: ui.NewPlainReporter(os.Stderr),
+				State: a.state, Reporter: ui.NewPlainReporter(os.Stderr), NoHooks: noHooks,
 			}
 			if !a.confirm("uninstall " + name + "?") {
 				fmt.Fprintln(os.Stderr, ui.StyleSubtle.Render("aborted"))
 				return nil
 			}
-			rec, err := ins.Uninstall(name)
+			ctx, stop := context.WithCancel(cmd.Context())
+			defer stop()
+			rec, warns, err := ins.Uninstall(ctx, name)
 			if err != nil {
 				return a.friendlyError(err)
 			}
+			warnHooks(warns)
 			fmt.Fprintf(os.Stderr, "%s removed %s v%s (%s)\n",
 				ui.StyleGood.Render(ui.GlyphDone), ui.StyleAppName.Render(rec.Name), rec.Version, rec.BinaryPath)
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&noHooks, "no-hooks", false, "skip registry-defined pre/post uninstall hooks")
 	return cmd
+}
+
+// warnHooks prints post-hook failures that did not fail the action.
+func warnHooks(warnings []string) {
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, ui.StyleWarn.Render(ui.GlyphWarn+" "+w))
+	}
 }
