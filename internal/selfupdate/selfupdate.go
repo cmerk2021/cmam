@@ -64,19 +64,7 @@ func (u *Updater) Apply(ctx context.Context, ver string, progress github.Progres
 	if err := u.GH.Download(ctx, github.DownloadURL(config.SelfRepo, tag, asset), archivePath, progress); err != nil {
 		return "", err
 	}
-	if err := u.GH.Download(ctx, github.DownloadURL(config.SelfRepo, tag, "checksums.txt"), sumsPath, nil); err != nil {
-		return "", err
-	}
-	sumsFile, err := os.Open(sumsPath)
-	if err != nil {
-		return "", err
-	}
-	sums, err := installer.ParseChecksums(sumsFile)
-	sumsFile.Close()
-	if err != nil {
-		return "", err
-	}
-	if _, err := installer.VerifyChecksum(archivePath, asset, sums); err != nil {
+	if _, err := installer.VerifyRelease(ctx, u.GH, config.SelfRepo, tag, asset, archivePath, sumsPath); err != nil {
 		return "", err
 	}
 	extracted, err := installer.ExtractBinary(archivePath, "cmam", u.Paths.DownloadDir)

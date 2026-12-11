@@ -139,31 +139,17 @@ func (ins *Installer) Install(ctx context.Context, name, wantVersion string, ref
 	sumsPath := filepath.Join(ins.Paths.DownloadDir, fmt.Sprintf("%s_%s_checksums.txt", name, version))
 	err = ins.GH.Download(ctx, github.DownloadURL(manifest.Repo, tag, asset), archivePath,
 		func(done, total int64) { ins.Reporter.StepProgress(name, step, done, total) })
-	if err == nil {
-		err = ins.GH.Download(ctx, github.DownloadURL(manifest.Repo, tag, "checksums.txt"), sumsPath, nil)
-	}
 	if err != nil {
 		ins.Reporter.StepFail(name, step, err)
 		return Result{}, err
 	}
 	ins.Reporter.StepDone(name, step, time.Since(start))
 
-	// Step 3: verify SHA-256 against checksums.txt.
+	// Step 3: verify SHA-256 (checksums.txt, else GitHub's asset digest).
 	step = "Verify"
 	ins.Reporter.StepStart(name, step)
 	start = time.Now()
-	sumsFile, err := os.Open(sumsPath)
-	if err != nil {
-		ins.Reporter.StepFail(name, step, err)
-		return Result{}, err
-	}
-	sums, err := ParseChecksums(sumsFile)
-	sumsFile.Close()
-	if err != nil {
-		ins.Reporter.StepFail(name, step, err)
-		return Result{}, err
-	}
-	sha, err := VerifyChecksum(archivePath, asset, sums)
+	sha, err := VerifyRelease(ctx, ins.GH, manifest.Repo, tag, asset, archivePath, sumsPath)
 	if err != nil {
 		ins.Reporter.StepFail(name, step, err)
 		return Result{}, err

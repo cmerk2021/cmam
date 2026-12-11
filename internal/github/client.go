@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -151,7 +152,7 @@ func (c *Client) Download(ctx context.Context, url, dest string, progress Progre
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("asset not found: %s", url)
+		return fmt.Errorf("%w: %s", ErrAssetNotFound, url)
 	}
 	if resp.StatusCode != http.StatusOK {
 		if rl := rateLimitFromResponse(resp, c.Token != ""); rl != nil {
@@ -203,4 +204,57 @@ func (c *Client) Download(ctx context.Context, url, dest string, progress Progre
 		return err
 	}
 	return os.Rename(part, dest)
+}
+
+// ErrAssetNotFound is returned (wrapped) by Download when the server
+// responds 404.
+var ErrAssetNotFound = errors.New("asset not found")
+
+type apiAsset struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
+}
+
+// AssetDigest returns the SHA-256 (lowercase hex) that GitHub computed for
+// the named release asset, via the releases API. It errors when the release
+// or asset is missing, or GitHub reports no sha256 digest for it.
+func (c *Client) AssetDigest(ctx context.Context, repo, tag, asset string) (string, error) {
+	url := fmt.Sprintf("%s/repos/%s/releases/tags/%s", c.APIBaseURL, repo, tag)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", version.UserAgent())
+	req.Header.Set("Accept", "application/vnd.github+json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", fmt.Errorf("release %s of %s not found", tag, repo)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", apiError(resp, c.Token != "")
+	}
+	var rel struct {
+		Assets []apiAsset `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return "", fmt.Errorf("parsing release response: %w", err)
+	}
+	for _, a := range rel.Assets {
+		if a.Name != asset {
+			continue
+		}
+		hexSum, ok := strings.CutPrefix(a.Digest, "sha256:")
+		if !ok || len(hexSum) != 64 {
+			return "", fmt.Errorf("GitHub reports no sha256 digest for %s", asset)
+		}
+		return strings.ToLower(hexSum), nil
+	}
+	return "", fmt.Errorf("asset %s not found in release %s", asset, tag)
 }
