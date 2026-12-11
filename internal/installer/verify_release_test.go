@@ -20,7 +20,7 @@ func TestVerifyReleaseDigestFallback(t *testing.T) {
 	good := hex.EncodeToString(sum[:])
 	const asset = "app_1.0.0_linux_amd64.tar.gz"
 
-	run := func(t *testing.T, digest string) (string, error, string) {
+	run := func(t *testing.T, digest string) (string, string, error) {
 		mux := http.NewServeMux() // no checksums.txt -> 404
 		mux.HandleFunc("/repos/o/app/releases/tags/v1.0.0", func(w http.ResponseWriter, r *http.Request) {
 			d := ""
@@ -38,22 +38,22 @@ func TestVerifyReleaseDigestFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := VerifyRelease(context.Background(), gh, "o/app", "v1.0.0", asset, p, filepath.Join(dir, "sums.txt"))
-		return got, err, p
+		return got, p, err
 	}
 
 	t.Run("matching digest", func(t *testing.T) {
-		got, err, _ := run(t, "sha256:"+good)
+		got, _, err := run(t, "sha256:"+good)
 		if err != nil || got != good {
 			t.Fatalf("got %q, %v", got, err)
 		}
 	})
 	t.Run("mismatching digest", func(t *testing.T) {
-		if _, err, _ := run(t, "sha256:"+hex.EncodeToString(make([]byte, 32))); err == nil {
+		if _, _, err := run(t, "sha256:"+hex.EncodeToString(make([]byte, 32))); err == nil {
 			t.Fatal("expected error")
 		}
 	})
 	t.Run("no digest declines", func(t *testing.T) {
-		_, err, p := run(t, "")
+		_, p, err := run(t, "")
 		if err == nil {
 			t.Fatal("expected error")
 		}
